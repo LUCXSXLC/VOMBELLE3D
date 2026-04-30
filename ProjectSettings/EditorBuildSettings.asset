@@ -1,0 +1,27 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1045 &1
+EditorBuildSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Scenes:
+  - enabled: 1
+    path: Assets/_Scenes/Inicio.unity
+    guid: 8ef1bcc3fd2615f4994cef02ec6a80b9
+  - enabled: 1
+    path: Assets/_Scenes/SeleccionMundo.unity
+    guid: 31ae38dab8b25d745a17398937e1d742
+  - enabled: 1
+    path: Assets/_Scenes/PinkBlossom.unity
+    guid: 26e76aadee9dbbb4892c5f78ad20d3e0
+  - enabled: 1
+    path: Assets/_Scenes/Darkmoon Abyss.unity
+    guid: e6e0cf67ecc8930489c768061cbb2810
+  - enabled: 1
+    path: Assets/_Scenes/Glitchcore.unity
+    guid: fb813699267dca2429aa60897f689bb2
+  - enabled: 0
+    path: Assets/_Scenes/SampleScene.unity
+    guid: 99c9720ab356a0642a771bea13969a05
+  m_configObjects:
+    com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

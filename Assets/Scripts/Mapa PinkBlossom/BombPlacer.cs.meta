@@ -1,0 +1,13 @@
+fileFormatVersion: 2
+guid: b20e948c643e88e4d966d13bd551c0f4
+MonoImporter:
+  externalObjects: {}
+  serializedVersion: 2
+  defaultReferences:
+  - bombPrefab: {fileID: 3247652026657647014, guid: 1c3206246d0dedd4c9de6cd847e872ef, type: 3}
+  - bombSound: {instanceID: 0}
+  executionOrder: 0
+  icon: {instanceID: 0}
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

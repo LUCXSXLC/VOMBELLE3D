@@ -1,6 +1,7 @@
+﻿using System.Collections;
 using UnityEngine;
+using UnityEngine.Audio;
 using UnityEngine.SceneManagement;
-using System.Collections;
 
 public class PortalClickPB : MonoBehaviour
 {
@@ -8,6 +9,7 @@ public class PortalClickPB : MonoBehaviour
     public float clickScale = 1.2f;
     private bool isLoading = false;
     private PortalAnimator animator;
+    public AudioClip clickSound;
 
     void Start()
     {
@@ -48,13 +50,23 @@ public class PortalClickPB : MonoBehaviour
 
     IEnumerator CargarEscena()
     {
-        float t = 0f;
-        while (t < 0.4f)
+        if (clickSound != null)
         {
-            t += Time.deltaTime;
-            if (animator != null) animator.scaleMultiplier = 1f + t * 0.5f;
-            yield return null;
+            // Crear AudioSource temporal que sobreviva el cambio de escena
+            GameObject tempAudio = new GameObject("TempAudio");
+            AudioSource source = tempAudio.AddComponent<AudioSource>();
+            source.clip = clickSound;
+            source.Play();
+            DontDestroyOnLoad(tempAudio); // ← Clave: sobrevive el cambio
+            Destroy(tempAudio, clickSound.length + 0.1f); // Se destruye solo después
+
+            yield return new WaitForSeconds(clickSound.length);
         }
+        else
+        {
+            yield return new WaitForSeconds(0.5f);
+        }
+
         SceneManager.LoadScene(targetScene);
     }
 }

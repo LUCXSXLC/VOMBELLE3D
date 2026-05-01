@@ -106,7 +106,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ExplosionRay
   duration: 0.5
-  explosionSound: {fileID: 8300000, guid: 1abeb409cfce44741bd137fbb478a8f2, type: 3}
+  explosionSound: {fileID: 0}
 --- !u!198 &3076191101553694755
 ParticleSystem:
   m_ObjectHideFlags: 0

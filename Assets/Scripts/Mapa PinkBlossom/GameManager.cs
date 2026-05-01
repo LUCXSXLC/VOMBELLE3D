@@ -52,13 +52,27 @@ public class GameManager : MonoBehaviour
         if (gameOver) return;
 
         tiempoRestante -= Time.deltaTime;
-        ActualizarTextoTimer();
 
         if (tiempoRestante <= 0f)
         {
             tiempoRestante = 0f;
-            EndGame("¡LA IA GANA!", "Se acabó el tiempo");
+            ActualizarTextoTimer();
+
+            // Verificar quién tiene más vidas
+            int vidasP1 = player1.GetComponent<PlayerHealth>().vidas;
+            int vidasP2 = player2.GetComponent<PlayerHealth>().vidas;
+
+            if (vidasP1 > vidasP2)
+                EndGame("VICTORIA", "¡Bien jugado, Aurora!");
+            else if (vidasP2 > vidasP1)
+                EndGame("DERROTA", "No lograste salvar el planeta");
+            else
+                EndGame("EMPATE", "¡Nadie gana!");
+
+            return;
         }
+
+        ActualizarTextoTimer();
     }
 
     void ActualizarTextoTimer()

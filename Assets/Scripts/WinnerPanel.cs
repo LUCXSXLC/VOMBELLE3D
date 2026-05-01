@@ -32,9 +32,12 @@ public class WinnerPanel : MonoBehaviour
 
     public void Mostrar(string titulo, string subtitulo = "")
     {
-        gameObject.SetActive(true);  // ← ya lo tienes
+        gameObject.SetActive(true);  
         tituloText.text = titulo;
         subtituloText.text = subtitulo;
+
+        GameObject btnMenu = GameObject.Find("BtnMenu"); 
+        if (btnMenu != null) btnMenu.SetActive(false);
 
         if (titulo.Contains("VICTORIA"))
         {

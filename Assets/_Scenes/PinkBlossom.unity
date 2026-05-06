@@ -1213,6 +1213,7 @@ GameObject:
   - component: {fileID: 330585545}
   - component: {fileID: 330585544}
   - component: {fileID: 330585547}
+  - component: {fileID: 330585548}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -1338,6 +1339,22 @@ MonoBehaviour:
     m_VarianceClampScale: 0.9
     m_ContrastAdaptiveSharpening: 0
   m_Version: 2
+--- !u!114 &330585548
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 330585543}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 93df92348101e6042adc9b5d8db35706, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::MusicaFondo
+  musica: {fileID: 8300000, guid: bcf35a56b67703147b6dda9acda86e50, type: 3}
+  volumen: 0.91
+  tiempoInicio: 60
+  tiempoFin: 0
 --- !u!1 &360388374
 GameObject:
   m_ObjectHideFlags: 0
@@ -1520,8 +1537,8 @@ Transform:
   m_GameObject: {fileID: 382060988}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: -23, z: 20}
-  m_LocalScale: {x: 40, y: 27, z: 1}
+  m_LocalPosition: {x: 7, y: -23, z: 20}
+  m_LocalScale: {x: 23.5, y: 26.1, z: 0}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
@@ -3830,6 +3847,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PauseMenu
   pausePanel: {fileID: 1135126897}
+  musicaFondo: {fileID: 0}
 --- !u!1 &984024301
 GameObject:
   m_ObjectHideFlags: 0
@@ -7675,6 +7693,20 @@ MonoBehaviour:
   btnElegirMundo: {fileID: 132733142}
   escenaSeleccionMundo: SeleccionMundo
   duracionFadeIn: 0.6
+  volumenResultado: 1
+  fadeMusicaFondo: 0.8
+  musicaVictoria: {fileID: 8300000, guid: 325aba6e961916f48b9a9f80421ddc1b, type: 3}
+  victoriaInicio: 4
+  victoriaFin: 14
+  musicaDerrota: {fileID: 8300000, guid: c8a9a6828b68e6b408464ca6a0063692, type: 3}
+  derrotaInicio: 0
+  derrotaFin: 19
+  musicaEmpate: {fileID: 8300000, guid: 25d23cc3bd926284790a26ad8979784a, type: 3}
+  empateInicio: 0
+  empateFin: 0
+  musicaTiempoAcabado: {fileID: 8300000, guid: 25d23cc3bd926284790a26ad8979784a, type: 3}
+  tiempoInicio: 0
+  tiempoFin: 0
 --- !u!114 &1630749154
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -8678,9 +8710,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::IAHUD
   iaPlayer: {fileID: 1009794981}
-  vida1: {fileID: 1741258957}
-  vida2: {fileID: 360388374}
-  vida3: {fileID: 1351645755}
+  iconosVida:
+  - {fileID: 1741258957}
+  - {fileID: 360388374}
+  - {fileID: 1351645755}
   velocidadTxt: {fileID: 1315011064}
   rangoTxt: {fileID: 1151750922}
   bombaTxt: {fileID: 612862762}
@@ -8838,8 +8871,8 @@ MonoBehaviour:
   floorPrefab: {fileID: 523567434728245998, guid: 0991197879d8719498dc54097dd687da, type: 3}
   solidBlockPrefab: {fileID: 1092345831500137433, guid: cce948c51aea37641a423fdae5e13395, type: 3}
   destructibleBlockPrefab: {fileID: 8853090161428501988, guid: 1f06efc3f7876e041bd01bbad79f833f, type: 3}
-  solidBlockEsferaPrefab: {fileID: 0}
-  destructibleBlockEsferaPrefab: {fileID: 0}
+  movingObstaclePrefab: {fileID: 0}
+  lightningSpawner: {fileID: 0}
   width: 15
   height: 13
   layoutDestructibles: '.............

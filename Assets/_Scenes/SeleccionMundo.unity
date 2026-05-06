@@ -176,7 +176,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: 'Dificultad: Medio'
+  m_text: 'Dificultad: Media'
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
@@ -668,6 +668,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MusicaFondo
   musica: {fileID: 8300000, guid: 56e516596ca1d5d4ea87958201165981, type: 3}
   volumen: 1
+  tiempoInicio: 13
+  tiempoFin: 0
 --- !u!1 &661555366
 GameObject:
   m_ObjectHideFlags: 0
@@ -1423,7 +1425,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f5e37eddc074669458e88da4524e23b9, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PortalClickDA
-  targetScene: Darkmoon Abyss
+  targetScene: CinematicDarkMoon
   clickScale: 1.2
   clickSound: {fileID: 8300000, guid: 3afa1d966ff652b47bd9bbfe5ee5675d, type: 3}
 --- !u!1 &1349957848
@@ -1866,7 +1868,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d41e9309305c89343b09e0a887862af7, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PortalClickGC
-  targetScene: Glitchcore
+  targetScene: CinematicGlitchCore
   clickScale: 1.2
   clickSound: {fileID: 8300000, guid: 3afa1d966ff652b47bd9bbfe5ee5675d, type: 3}
 --- !u!1 &1762107313

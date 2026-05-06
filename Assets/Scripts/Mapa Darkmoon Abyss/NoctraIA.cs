@@ -3,20 +3,16 @@ using System.Collections;
 using System.Collections.Generic;
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//  NOCTRA — IA v6.0 3D  |  Desarrollado con lógica de Bomberman profesional
+//  NOCTRA — IA v6.1 3D  |  Con sistema de evasión de celdas dañinas (m/M)
 //
-//  MEJORAS v6.0:
-//  ► Sistema completo de Powerups (recolección activa + uso táctico)
-//  ► BFS con costos ponderados (A* simplificado)
-//  ► Mapa de calor global para zonas de explosión predichas
-//  ► Huida predictiva con simulación de onda de explosión
-//  ► Análisis de apertura de celda (dead-ends, corredores, plazas)
-//  ► Colocación de bomba con garantía de cadena de escape
-//  ► Detección de bombas enemigas y propias diferenciadas
-//  ► Modo trampa: coloca bomba y atrae al enemigo hacia ella
-//  ► Scoring táctico de posición: control de mapa, no solo proximidad
-//  ► Anti-loop con penalización de calor territorial
-//  ► Cache de grid walkable con invalidación inteligente
+//  CAMBIOS v6.1 RESPECTO A v6.0:
+//  ► Sistema de celdas peligrosas estáticas pre-calculadas desde el layout
+//  ► Detección por física (tag "Hazard") como capa redundante de seguridad
+//  ► Margen de seguridad configurable alrededor de hazards (anillo de evitación)
+//  ► EsCaminable retorna false si la celda contiene m/M
+//  ► Verificación adicional en MoverATile (anti-pisado por desincronización)
+//  ► API pública para registrar/eliminar hazards en runtime
+//  ► Penalización fuerte en scoring de huida si una celda está cerca de hazard
 // ═══════════════════════════════════════════════════════════════════════════════
 
 public class NoctraIA : MonoBehaviour
@@ -42,7 +38,7 @@ public class NoctraIA : MonoBehaviour
     public bool puedeAcorralar = true;
     public bool puedeRomperBloques = true;
     public bool huirPreventivamente = true;
-    public bool recogerPowerups = true;   // ► NUEVO
+    public bool recogerPowerups = true;
     [Range(0f, 0.5f)] public float probabilidadError = 0f;
 
     [Header("═══ MOVIMIENTO ═══")]
@@ -73,8 +69,23 @@ public class NoctraIA : MonoBehaviour
     [Range(2f, 40f)] public float distanciaMaxAcorralar = 25f;
 
     [Header("═══ POWERUPS ═══")]
-    [Range(1f, 20f)] public float distanciaMaxPowerup = 12f;   // ► NUEVO
-    [Range(0f, 1f)] public float prioridadPowerupVsBomba = 0.4f;  // ► NUEVO
+    [Range(1f, 20f)] public float distanciaMaxPowerup = 12f;
+    [Range(0f, 1f)] public float prioridadPowerupVsBomba = 0.4f;
+
+    [Header("═══ HAZARDS (m/M) ═══ ► NUEVO")]
+    [Tooltip("Tags de objetos que dañan al contacto. Detectados por física como respaldo.")]
+    public string[] tagsHazard = new string[] { "Hazard", "Damage", "Trap" };
+    [Tooltip("Radio en celdas alrededor de un hazard que también se evita. 0 = solo la celda exacta. 1 = celda + 4 vecinas inmediatas.")]
+    [Range(0, 2)] public int radioEvitacionHazard = 0;
+    [Tooltip("Penalización aplicada en scoring si la celda está adyacente a hazard (no la celda misma, que está bloqueada).")]
+    [Range(0f, 500f)] public float penalizacionAdyacenteHazard = 200f;
+    [Tooltip("Cada cuántos segundos se reescanean hazards dinámicos por física.")]
+    [Range(0.2f, 5f)] public float intervaloReescaneoHazards = 1f;
+
+    [Header("═══ HAZARDS — POSICIONES MANUALES ═══")]
+    [Tooltip("Si tu mapa NO genera hazards con tag, puedes registrarlos aquí manualmente. " +
+             "Cada Vector3 es la posición en celdas (x,z). La Y se ignora.")]
+    public Vector3[] hazardsManuales;
 
     [Header("═══ BFS ═══")]
     [Range(100, 1200)] public int limiteBFS = 600;
@@ -82,6 +93,8 @@ public class NoctraIA : MonoBehaviour
 
     [Header("═══ DEBUG ═══")]
     public EstadoIA estado = EstadoIA.Idle;
+    [Tooltip("Si está activo, dibuja gizmos rojos sobre las celdas hazard detectadas.")]
+    public bool debugMostrarHazards = true;
 
     // ─────────────────────────────────────────────────────────────────────────
     // ENUMS
@@ -90,7 +103,7 @@ public class NoctraIA : MonoBehaviour
     public enum EstadoIA
     {
         Idle, Perseguir, Acorralar, Huir, Bomba,
-        Defensivo, Trampa, RecogerPowerup   // ► Trampa y Powerup son nuevos
+        Defensivo, Trampa, RecogerPowerup
     }
     public enum NivelInteligencia { Principiante, Facil, Normal, Dificil, Experto, Personalizado }
 
@@ -180,9 +193,27 @@ public class NoctraIA : MonoBehaviour
     private const int MEMORIA_SIZE = 12;
     private readonly Queue<Vector3> memoriaCeldas = new Queue<Vector3>(MEMORIA_SIZE);
 
-    // Mapa de calor: celda → tiempo de expiración
     private readonly Dictionary<Vector3, float> memoriaCalor = new Dictionary<Vector3, float>(128);
     private readonly List<Vector3> _bufLimpCalor = new List<Vector3>(64);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // ► SISTEMA DE HAZARDS (NUEVO)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Conjunto de celdas con hazards activos. Estática + dinámica combinada.
+    /// Una celda en este set es tratada como NO caminable y descartada
+    /// automáticamente por TODOS los algoritmos (BFS, huida, persecución, etc.).
+    /// </summary>
+    private readonly HashSet<Vector3> celdasHazard = new HashSet<Vector3>(32);
+
+    /// <summary>
+    /// Celdas adyacentes a hazards (anillo de evitación opcional).
+    /// No son intransitables, pero reciben penalización fuerte en scoring.
+    /// </summary>
+    private readonly HashSet<Vector3> celdasAdyacenteHazard = new HashSet<Vector3>(64);
+
+    private float proximoReescaneoHazards = 0f;
 
     // ─────────────────────────────────────────────────────────────────────────
     // PREDICCIÓN DE AURORA
@@ -216,21 +247,20 @@ public class NoctraIA : MonoBehaviour
     private readonly List<GameObject> _bufLimpieza = new List<GameObject>(16);
 
     // ─────────────────────────────────────────────────────────────────────────
-    // POWERUPS  ► NUEVO SISTEMA COMPLETO
+    // POWERUPS
     // ─────────────────────────────────────────────────────────────────────────
 
     private struct PowerupInfo
     {
         public Vector3 pos;
         public GameObject objeto;
-        public string tipo;   // "BombUp", "FireUp", "SpeedUp", etc.
-        public float valor;  // Valor táctico estimado
+        public string tipo;
+        public float valor;
     }
     private readonly List<PowerupInfo> powerupsDetectados = new List<PowerupInfo>(16);
     private GameObject powerupObjetivo = null;
     private float proximaActPowerups = 0f;
 
-    // Stats actuales de Noctra (para valorar powerups)
     private int rangoExplosionActual = 2;
     private int maxBombasActual = 1;
     private float velocidadBase;
@@ -241,10 +271,6 @@ public class NoctraIA : MonoBehaviour
 
     private readonly Queue<Vector3> _bfsCola = new Queue<Vector3>(256);
     private readonly HashSet<Vector3> _bfsVisitadas = new HashSet<Vector3>();
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // CACHE DE MAPA (invalidación por evento)
-    // ─────────────────────────────────────────────────────────────────────────
 
     private readonly Dictionary<Vector3, bool> cacheWalkable =
         new Dictionary<Vector3, bool>(512);
@@ -264,7 +290,7 @@ public class NoctraIA : MonoBehaviour
         bombPlacer != null ? bombPlacer.bombDelay : 3f;
 
     // ─────────────────────────────────────────────────────────────────────────
-    // MODO TRAMPA  ► NUEVO
+    // MODO TRAMPA
     // ─────────────────────────────────────────────────────────────────────────
 
     private bool modoTrampaActivo = false;
@@ -300,6 +326,12 @@ public class NoctraIA : MonoBehaviour
     private void Start()
     {
         alturaMovimiento = transform.position.y;
+
+        // ► NUEVO: Cargar hazards manuales y escanear los dinámicos por primera vez
+        CargarHazardsManuales();
+        ReescanearHazardsPorFisica();
+        RecalcularAdyacentesHazard();
+
         StartCoroutine(Iniciar());
     }
 
@@ -307,6 +339,8 @@ public class NoctraIA : MonoBehaviour
     {
         alturaMovimiento = transform.position.y;
         Vector3 posInicial = Snap(rb.position);
+
+        // ► Si la posición inicial cae en un hazard, intentar reubicar
         if (!EsCaminable(posInicial))
         {
             Vector3 valida = BuscarCeldaCaminableCercana(posInicial, 5);
@@ -325,7 +359,111 @@ public class NoctraIA : MonoBehaviour
 
         iaActiva = true;
         StartCoroutine(BuclePrincipal());
-        StartCoroutine(BucleActualizacionPowerups()); // ► NUEVO
+        StartCoroutine(BucleActualizacionPowerups());
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ► SISTEMA DE HAZARDS — IMPLEMENTACIÓN
+    // ═════════════════════════════════════════════════════════════════════════
+
+    private void CargarHazardsManuales()
+    {
+        if (hazardsManuales == null) return;
+        for (int i = 0; i < hazardsManuales.Length; i++)
+        {
+            Vector3 c = new Vector3(
+                Mathf.Round(hazardsManuales[i].x),
+                alturaMovimiento,
+                Mathf.Round(hazardsManuales[i].z));
+            celdasHazard.Add(c);
+        }
+    }
+
+    /// <summary>
+    /// Escanea la escena buscando objetos con tags de hazard (m, M, Trap, etc.)
+    /// y registra sus celdas. Se llama periódicamente para captar hazards
+    /// que aparezcan o desaparezcan en runtime.
+    /// </summary>
+    private void ReescanearHazardsPorFisica()
+    {
+        if (tagsHazard == null || tagsHazard.Length == 0) return;
+
+        // Conservamos los hazards manuales y limpiamos solo los detectados por física
+        // Para simplicidad: reconstruimos desde cero combinando manuales + físicos.
+        celdasHazard.Clear();
+        CargarHazardsManuales();
+
+        for (int t = 0; t < tagsHazard.Length; t++)
+        {
+            string tag = tagsHazard[t];
+            if (string.IsNullOrEmpty(tag)) continue;
+
+            GameObject[] objs;
+            try { objs = GameObject.FindGameObjectsWithTag(tag); }
+            catch { continue; } // Tag no existe en el proyecto
+
+            for (int i = 0; i < objs.Length; i++)
+            {
+                if (objs[i] == null || !objs[i].activeInHierarchy) continue;
+                Vector3 celda = Snap(objs[i].transform.position);
+                celdasHazard.Add(celda);
+            }
+        }
+
+        // Invalidar cache de walkability porque cambió el conjunto de hazards
+        cacheWalkable.Clear();
+    }
+
+    /// <summary>
+    /// Calcula las celdas adyacentes a hazards (penalización en scoring,
+    /// no bloqueo total) según el radioEvitacionHazard configurado.
+    /// </summary>
+    private void RecalcularAdyacentesHazard()
+    {
+        celdasAdyacenteHazard.Clear();
+        if (radioEvitacionHazard <= 0) return;
+
+        foreach (var hz in celdasHazard)
+        {
+            for (int dx = -radioEvitacionHazard; dx <= radioEvitacionHazard; dx++)
+                for (int dz = -radioEvitacionHazard; dz <= radioEvitacionHazard; dz++)
+                {
+                    if (dx == 0 && dz == 0) continue;
+                    Vector3 c = new Vector3(hz.x + dx, alturaMovimiento, hz.z + dz);
+                    if (!celdasHazard.Contains(c)) celdasAdyacenteHazard.Add(c);
+                }
+        }
+    }
+
+    private bool EsHazard(Vector3 celda) => celdasHazard.Contains(celda);
+    private bool EsAdyacenteHazard(Vector3 celda) => celdasAdyacenteHazard.Contains(celda);
+
+    /// <summary>
+    /// API pública: registrar un hazard en runtime (por ejemplo, si en tu
+    /// juego aparecen trampas dinámicas durante la partida).
+    /// </summary>
+    public void RegistrarHazard(Vector3 posicionMundo)
+    {
+        celdasHazard.Add(Snap(posicionMundo));
+        cacheWalkable.Clear();
+        RecalcularAdyacentesHazard();
+    }
+
+    public void EliminarHazard(Vector3 posicionMundo)
+    {
+        if (celdasHazard.Remove(Snap(posicionMundo)))
+        {
+            cacheWalkable.Clear();
+            RecalcularAdyacentesHazard();
+        }
+    }
+
+    private void ActualizarHazardsPeriodico()
+    {
+        if (Time.time < proximoReescaneoHazards) return;
+        proximoReescaneoHazards = Time.time + intervaloReescaneoHazards;
+        ReescanearHazardsPorFisica();
+        RecalcularAdyacentesHazard();
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -341,15 +479,14 @@ public class NoctraIA : MonoBehaviour
             yield return new WaitForSeconds(espera);
             if (!iaActiva) yield break;
 
-            // — Actualizaciones periódicas —
             ActualizarRastreoBombas();
             ActualizarVelocidadAurora();
             AnalizarPatronAurora();
             LimpiarCalor();
             SincronizarEstadisticas();
             LimpiarCacheWalkable();
+            ActualizarHazardsPeriodico(); // ► NUEVO
 
-            // Extraer radio de explosión del prefab
             if (bombPlacer?.bombPrefab != null)
             {
                 var bs = bombPlacer.bombPrefab.GetComponent<Bomb>();
@@ -381,7 +518,7 @@ public class NoctraIA : MonoBehaviour
                 continue;
             }
 
-            // ── PRIORIDAD 0: SOBREVIVIR — huida ante peligro real ─────────
+            // ── PRIORIDAD 0: SOBREVIVIR ───────────────────────────────────
             if (HayPeligroCritico(yo))
             {
                 estado = EstadoIA.Huir;
@@ -395,8 +532,6 @@ public class NoctraIA : MonoBehaviour
             {
                 DecisionBomba dec = EvaluarDecisionBomba(yo);
 
-                // Modo trampa: si Aurora viene hacia nosotros, colocar bomba
-                // en posición adelantada y retroceder
                 if (!dec.debeColocar && nivelAgresividad >= 0.8f)
                     dec = EvaluarModeTrampa(yo, dec);
 
@@ -438,7 +573,7 @@ public class NoctraIA : MonoBehaviour
                 continue;
             }
 
-            // ── PRIORIDAD 3: RECOGER POWERUP ► NUEVO ─────────────────────
+            // ── PRIORIDAD 3: RECOGER POWERUP ─────────────────────────────
             if (recogerPowerups)
             {
                 Vector3 destPowerup = ElegirMejorPowerup(yo);
@@ -477,7 +612,6 @@ public class NoctraIA : MonoBehaviour
                 Vector3 sig = PrimerPaso(yo, objetivo);
                 if (sig == Vector3.zero) sig = PrimerPaso(yo, auroraPredicha);
 
-                // Posible error humano
                 if (sig != Vector3.zero && Random.value < probabilidadError)
                 {
                     Vector3 alt = CeldaAlternativa(yo, sig);
@@ -489,22 +623,21 @@ public class NoctraIA : MonoBehaviour
                     if (alt != Vector3.zero) sig = alt;
                 }
 
-                if (sig != Vector3.zero && !ExplosionActivaEn(sig))
+                if (sig != Vector3.zero && !ExplosionActivaEn(sig) && !EsHazard(sig))
                 {
                     yield return StartCoroutine(MoverATile(sig));
                     continue;
                 }
 
-                // Fallback: acercamiento directo
                 Vector3 ac = MejorPasoHaciaAurora(yo, auroraPredicha);
-                if (ac != Vector3.zero && !ExplosionActivaEn(ac))
+                if (ac != Vector3.zero && !ExplosionActivaEn(ac) && !EsHazard(ac))
                 {
                     yield return StartCoroutine(MoverATile(ac));
                     continue;
                 }
             }
 
-            // ── PRIORIDAD 5: DEAMBULAR (control de mapa) ──────────────────
+            // ── PRIORIDAD 5: DEAMBULAR ────────────────────────────────────
             Vector3 libre = CeldaLibreControlMapa(yo);
             if (libre != Vector3.zero && CeldaSegura(libre))
                 yield return StartCoroutine(MoverATile(libre));
@@ -512,13 +645,9 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // SISTEMA DE POWERUPS  ► NUEVO SISTEMA COMPLETO
+    // SISTEMA DE POWERUPS
     // ═════════════════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// Bucle asíncrono separado que escanea el mapa en busca de powerups.
-    /// Se ejecuta cada 0.4s para no saturar el Update.
-    /// </summary>
     private IEnumerator BucleActualizacionPowerups()
     {
         while (true)
@@ -532,45 +661,30 @@ public class NoctraIA : MonoBehaviour
     private void EscanearPowerups()
     {
         powerupsDetectados.Clear();
-
-        // Busca todos los objetos con tag "PowerUp" (ajusta el tag a tu proyecto)
         var todos = GameObject.FindGameObjectsWithTag("PowerUp");
         foreach (var pu in todos)
         {
             if (pu == null || !pu.activeInHierarchy) continue;
-
             Vector3 pos = Snap(pu.transform.position);
             if (!EsCaminable(pos)) continue;
-            if (HayPeligro(pos)) continue; // Powerup en zona peligrosa: ignorar
+            if (HayPeligro(pos)) continue;
 
             string tipo = DetectarTipoPowerup(pu);
             float valor = ValorTacticoPowerup(tipo);
 
-            // Descuenta valor si Aurora está más cerca del powerup que nosotros
             float distNoctra = Vector3.Distance(Snap(transform.position), pos);
             float distAurora = aurora != null
-                ? Vector3.Distance(Snap(aurora.position), pos)
-                : 9999f;
-            if (distAurora < distNoctra) valor *= 0.5f; // Aurora llegaría primero
+                ? Vector3.Distance(Snap(aurora.position), pos) : 9999f;
+            if (distAurora < distNoctra) valor *= 0.5f;
 
             powerupsDetectados.Add(new PowerupInfo
-            {
-                pos = pos,
-                objeto = pu,
-                tipo = tipo,
-                valor = valor
-            });
+            { pos = pos, objeto = pu, tipo = tipo, valor = valor });
         }
     }
 
-    /// <summary>
-    /// Devuelve la celda destino del powerup más valioso alcanzable,
-    /// o Vector3.zero si no hay ninguno que valga la pena.
-    /// </summary>
     private Vector3 ElegirMejorPowerup(Vector3 yo)
     {
         if (powerupsDetectados.Count == 0) return Vector3.zero;
-
         Vector3 mejorPos = Vector3.zero;
         float mejorScore = float.MinValue;
 
@@ -579,27 +693,15 @@ public class NoctraIA : MonoBehaviour
             if (pu.objeto == null || !pu.objeto.activeInHierarchy) continue;
             float distManhattan = ManhattanDist(yo, pu.pos);
             if (distManhattan > distanciaMaxPowerup) continue;
-
-            // Score = valor táctico / distancia (más cerca = mejor)
             float score = pu.valor / Mathf.Max(1f, distManhattan);
-
-            // Penalizar si hay bombas entre nosotros y el powerup
             if (PeligroEnRuta(yo, pu.pos)) score *= 0.3f;
-
-            if (score > mejorScore)
-            {
-                mejorScore = score;
-                mejorPos = pu.pos;
-            }
+            if (score > mejorScore) { mejorScore = score; mejorPos = pu.pos; }
         }
-
-        // Solo ir a por powerup si el score supera un umbral mínimo
         return mejorScore > 1f ? mejorPos : Vector3.zero;
     }
 
     private string DetectarTipoPowerup(GameObject pu)
     {
-        // Detecta por nombre o por componente — ajusta a tu proyecto
         string n = pu.name.ToLower();
         if (n.Contains("bomb") || n.Contains("bomba")) return "BombUp";
         if (n.Contains("fire") || n.Contains("fuego") || n.Contains("blast")) return "FireUp";
@@ -609,10 +711,6 @@ public class NoctraIA : MonoBehaviour
         return "Generico";
     }
 
-    /// <summary>
-    /// Cuánto vale tácticamente cada tipo de powerup.
-    /// FireUp es rey: más radio = más control del mapa.
-    /// </summary>
     private float ValorTacticoPowerup(string tipo)
     {
         switch (tipo)
@@ -629,15 +727,11 @@ public class NoctraIA : MonoBehaviour
     private void SincronizarEstadisticas()
     {
         if (bombPlacer == null) return;
-        // Intenta leer stats del BombPlacer — ajusta nombres de campo a tu proyecto
-        // Ejemplo genérico con reflection (más robusto que acceso directo):
         var tipo = bombPlacer.GetType();
-
         var fBombRange = tipo.GetField("bombRange") ?? tipo.GetField("blastRadius")
                       ?? tipo.GetField("fireRange");
         if (fBombRange != null)
             rangoExplosionActual = (int)fBombRange.GetValue(bombPlacer);
-
         var fMaxBombs = tipo.GetField("maxBombs") ?? tipo.GetField("bombCount");
         if (fMaxBombs != null)
             maxBombasActual = (int)fMaxBombs.GetValue(bombPlacer);
@@ -645,7 +739,6 @@ public class NoctraIA : MonoBehaviour
 
     private bool PeligroEnRuta(Vector3 desde, Vector3 hasta)
     {
-        // Comprobación rápida Manhattan: ¿hay bomba entre origen y destino?
         foreach (var kv in bombasRastreadas)
         {
             Vector3 pb = kv.Value.pos;
@@ -658,26 +751,16 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // MODO TRAMPA  ► NUEVO
+    // MODO TRAMPA
     // ═════════════════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// Evalúa si conviene colocar una bomba en posición adelantada
-    /// para que Aurora camine hacia ella (trampa predictiva).
-    /// </summary>
     private DecisionBomba EvaluarModeTrampa(Vector3 yo, DecisionBomba actual)
     {
         if (aurora == null) return actual;
         if (!usarPrediccionAurora) return actual;
-
-        // Predecir dónde estará Aurora en FuseTime/2 segundos
         Vector3 destAurora = PredecirAuroraAvanzado(FuseTime * 0.5f);
         float distFutura = Vector3.Distance(yo, destAurora);
-
-        // Solo tiene sentido si Aurora se acerca
         if (distFutura >= Vector3.Distance(yo, Snap(aurora.position))) return actual;
-
-        // ¿Podemos colocar una bomba en nuestra posición que cubra su trayectoria?
         if (AuroraEnLineaDesde(yo, destAurora) && distFutura <= _radioExplosion + 1.5f)
         {
             var trampa = actual;
@@ -688,7 +771,6 @@ public class NoctraIA : MonoBehaviour
             estado = EstadoIA.Trampa;
             return trampa;
         }
-
         return actual;
     }
 
@@ -710,12 +792,10 @@ public class NoctraIA : MonoBehaviour
             if (b == null || !b.activeInHierarchy) continue;
             if (bombasRastreadas.ContainsKey(b)) continue;
 
-            // Lee el fuse time real desde el componente Bomb (campo fuseDelay)
             float fuse = FuseTime;
             var bs = b.GetComponent<Bomb>();
             if (bs != null && bs.fuseDelay > 0f) fuse = bs.fuseDelay;
 
-            // ¿Es nuestra bomba? (la más cercana a nosotros al momento de colocar)
             bool esPropia = bombaPuesta &&
                 Vector3.Distance(Snap(b.transform.position), Snap(transform.position)) < 1.5f;
 
@@ -729,7 +809,6 @@ public class NoctraIA : MonoBehaviour
             };
         }
 
-        // Limpiar bombas explotadas
         _bufLimpieza.Clear();
         foreach (var kv in bombasRastreadas)
         {
@@ -742,10 +821,8 @@ public class NoctraIA : MonoBehaviour
             bombasRastreadas.Remove(_bufLimpieza[i]);
     }
 
-    private float TiempoRestanteBomba(BombaRastreada b)
-    {
-        return Mathf.Max(0f, b.fuseTime - (Time.time - b.tiempoColocacion));
-    }
+    private float TiempoRestanteBomba(BombaRastreada b) =>
+        Mathf.Max(0f, b.fuseTime - (Time.time - b.tiempoColocacion));
 
     // ═════════════════════════════════════════════════════════════════════════
     // PREDICCIÓN DE AURORA
@@ -804,7 +881,7 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // EVALUACIÓN DE BOMBA — 8 SITUACIONES
+    // EVALUACIÓN DE BOMBA
     // ═════════════════════════════════════════════════════════════════════════
 
     private struct DecisionBomba
@@ -826,19 +903,15 @@ public class NoctraIA : MonoBehaviour
         float dist = ManhattanDist(yo, posA);
         int salidasAurora = ContarSalidas(posA);
 
-        // 1. Línea directa (actual o predicha)
         if (AuroraEnLinea(yo) || (usarPrediccionAurora && AuroraEnLineaDesde(yo, posAPredi)))
         { d.debeColocar = true; return d; }
 
-        // 2. Dentro de radio de explosión
         if (dist <= _radioExplosion + 1.5f)
         { d.debeColocar = true; return d; }
 
-        // 3. Aurora acorralada (pocas salidas, cerca)
         if (salidasAurora <= 2 && dist <= 4f)
         { d.debeColocar = true; return d; }
 
-        // 4. Interceptar patrón repetido de Aurora
         if (contadorDirRepetida >= 4 && dist <= 5f)
         {
             Vector3 inter = Snap(aurora.position + auroraDireccionActual * 2f);
@@ -846,21 +919,17 @@ public class NoctraIA : MonoBehaviour
             { d.debeColocar = true; return d; }
         }
 
-        // 5. Agresividad alta + distancia corta
         if (nivelAgresividad >= 0.7f && dist <= 3.5f)
         { d.debeColocar = true; return d; }
 
-        // 6. Romper bloque que expone a Aurora
         if (puedeRomperBloques &&
             (DestructibleQueExpondriaAurora(yo) || DestructibleHaciaAurora(yo)))
         { d.debeColocar = true; return d; }
 
-        // 7. Acorralamiento estratégico
         if (puedeAcorralar)
         {
             int maxSal = maxSalidasAuroraParaAcorralar + (nivelAgresividad > 0.7f ? 1 : 0);
             float distMax = distanciaMaxAcorralar * Mathf.Lerp(0.6f, 1.4f, nivelAgresividad);
-
             if (salidasAurora <= maxSal && dist <= distMax)
             {
                 Vector3 bloqueo = EncontrarBloqueoOptimo(yo, posA);
@@ -874,7 +943,6 @@ public class NoctraIA : MonoBehaviour
             }
         }
 
-        // 8. Bomba de apertura: expandir control del mapa si tenemos FireUp
         if (!d.debeColocar && rangoExplosionActual >= 3 && dist <= 6f
             && ContarDestructiblesEnRango(yo) >= 2)
         { d.debeColocar = true; return d; }
@@ -883,16 +951,13 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // DETECCIÓN DE PELIGRO — MEJORADA
+    // DETECCIÓN DE PELIGRO
     // ═════════════════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// Peligro crítico: explosión activa o bomba a punto de explotar
-    /// directamente en nuestra celda. Requiere huida inmediata.
-    /// </summary>
     private bool HayPeligroCritico(Vector3 celda)
     {
         if (ExplosionActivaEn(celda)) return true;
+        if (EsHazard(celda)) return true; // ► NUEVO: hazard = peligro crítico
         foreach (var kv in bombasRastreadas)
         {
             if (TiempoRestanteBomba(kv.Value) > umbralBombaInminente * 0.5f) continue;
@@ -904,10 +969,10 @@ public class NoctraIA : MonoBehaviour
     private bool HayPeligro(Vector3 celda)
     {
         if (ExplosionActivaEn(celda)) return true;
+        if (EsHazard(celda)) return true; // ► NUEVO
         foreach (var kv in bombasRastreadas)
             if (CeldaEnZonaBomba(celda, kv.Value.pos)) return true;
 
-        // Detección física directa (cubre bombas no cacheadas aún)
         Collider[] cols = Physics.OverlapSphere(
             new Vector3(celda.x, alturaMovimiento, celda.z),
             _radioExplosion + 0.6f);
@@ -948,9 +1013,7 @@ public class NoctraIA : MonoBehaviour
             distancia = Mathf.Abs(Mathf.RoundToInt(celda.x - centroBomba.x));
             dir = celda.x > centroBomba.x ? Vector3.right : Vector3.left;
         }
-
         if (distancia > _radioExplosion) return false;
-
         for (int i = 1; i <= distancia; i++)
         {
             Vector3 c = centroBomba + dir * i;
@@ -995,8 +1058,23 @@ public class NoctraIA : MonoBehaviour
         return min == float.MaxValue ? 999f : min;
     }
 
+    /// <summary>
+    /// ► NUEVO: Distancia al hazard más cercano (para scoring).
+    /// </summary>
+    private float DistHazard(Vector3 desde)
+    {
+        if (celdasHazard.Count == 0) return 999f;
+        float min = float.MaxValue;
+        foreach (var hz in celdasHazard)
+        {
+            float d = Vector3.Distance(desde, hz);
+            if (d < min) min = d;
+        }
+        return min;
+    }
+
     // ═════════════════════════════════════════════════════════════════════════
-    // RUTA DE ESCAPE GARANTIZADA
+    // RUTA DE ESCAPE
     // ═════════════════════════════════════════════════════════════════════════
 
     private List<Vector3> BuscarRutaEscapeValida(Vector3 desde)
@@ -1004,7 +1082,6 @@ public class NoctraIA : MonoBehaviour
         var r = BuscarRutaEscapeInterna(desde, FuseTime,
             DistanciaEscapeEfectiva, margenSeguridadEscape, umbralAbortoBomba);
         if (r != null) return r;
-        // Fallback con parámetros relajados
         return BuscarRutaEscapeInterna(desde, FuseTime, 1.5f, 0.2f, 0.25f);
     }
 
@@ -1042,14 +1119,15 @@ public class NoctraIA : MonoBehaviour
             bool suficienteDist = Vector3.Distance(desde, actual) >= distMin;
             bool aTiempo = tNec + margen <= tMax;
 
-            if (actual != desde && fueraPeligro && suficienteDist && aTiempo)
+            if (actual != desde && fueraPeligro && suficienteDist && aTiempo
+                && !EsHazard(actual)) // ► NUEVO: nunca elegir hazard como destino
             {
-                // Scoring de la celda de escape:
-                // Valorar salidas libres, distancia a bombas, apertura
                 float score = ContarSalidas(actual) * 25f
                             - pasos * 5f
                             + DistBomba(actual) * 4f
-                            + AperturaZona(actual) * 10f;
+                            + AperturaZona(actual) * 10f
+                            + DistHazard(actual) * 3f; // ► NUEVO: alejarse de hazards
+                if (EsAdyacenteHazard(actual)) score -= penalizacionAdyacenteHazard;
                 if (score > mejorScore) { mejorScore = score; mejorDest = actual; }
             }
 
@@ -1074,7 +1152,7 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // HUIDA TÁCTICA — MEJORADA CON SIMULACIÓN DE ONDA
+    // HUIDA TÁCTICA
     // ═════════════════════════════════════════════════════════════════════════
 
     private IEnumerator HuirTactico(Vector3 desde)
@@ -1087,18 +1165,18 @@ public class NoctraIA : MonoBehaviour
 
         if (destino == desde)
         {
-            // Escape de emergencia: cualquier celda caminable
             for (int i = 0; i < _dirs.Length; i++)
             {
                 Vector3 c = desde + _dirs[i];
-                if (EsCaminable(c) && !peligro.Contains(c)) { destino = c; break; }
+                // ► NUEVO: nunca huir hacia un hazard
+                if (EsCaminable(c) && !peligro.Contains(c) && !EsHazard(c)) { destino = c; break; }
             }
             if (destino == desde)
             {
                 for (int i = 0; i < _dirs.Length; i++)
                 {
                     Vector3 c = desde + _dirs[i];
-                    if (EsCaminable(c) && !ExplosionActivaEn(c)) { destino = c; break; }
+                    if (EsCaminable(c) && !ExplosionActivaEn(c) && !EsHazard(c)) { destino = c; break; }
                 }
                 if (destino == desde) yield break;
             }
@@ -1107,13 +1185,11 @@ public class NoctraIA : MonoBehaviour
         List<Vector3> ruta = RutaBFSEscape(desde, destino);
         if (ruta == null || ruta.Count == 0) yield break;
 
-        // Truncar ruta según intensidad de escape (no huir más de lo necesario)
         if (ruta.Count > 2)
         {
             int corteMin = 1;
             for (int i = 0; i < ruta.Count; i++)
                 if (!peligro.Contains(ruta[i])) { corteMin = i + 1; break; }
-
             int colchon = Mathf.RoundToInt(Mathf.Lerp(0f, 3f, intensidadEscape));
             int corte = Mathf.Min(ruta.Count, corteMin + colchon);
             if (corte < ruta.Count) ruta = ruta.GetRange(0, corte);
@@ -1136,16 +1212,27 @@ public class NoctraIA : MonoBehaviour
         {
             Vector3 actual = _bfsCola.Dequeue();
 
-            float score = 0f;
-            if (!peligro.Contains(actual)) score += 300f;
-            if (!CeldaEnCalor(actual)) score += 80f;
-            score += ContarSalidas(actual) * 40f;
-            score += DistBomba(actual) * Mathf.Lerp(2f, 15f, intensidadEscape);
-            score += AperturaZona(actual) * 20f;     // ► NUEVO: apertura
-            if (memoriaCeldas.Contains(actual)) score -= 15f;
-            score += Random.Range(-5f, 5f);
+            // ► NUEVO: nunca evaluar hazards como destino seguro
+            if (EsHazard(actual))
+            {
+                // Pero seguimos explorando vecinos por si rodea zonas válidas
+            }
+            else
+            {
+                float score = 0f;
+                if (!peligro.Contains(actual)) score += 300f;
+                if (!CeldaEnCalor(actual)) score += 80f;
+                score += ContarSalidas(actual) * 40f;
+                score += DistBomba(actual) * Mathf.Lerp(2f, 15f, intensidadEscape);
+                score += AperturaZona(actual) * 20f;
+                score += DistHazard(actual) * 6f;       // ► NUEVO
+                if (EsAdyacenteHazard(actual))
+                    score -= penalizacionAdyacenteHazard; // ► NUEVO
+                if (memoriaCeldas.Contains(actual)) score -= 15f;
+                score += Random.Range(-5f, 5f);
 
-            if (score > mejorScore) { mejorScore = score; mejorCelda = actual; }
+                if (score > mejorScore) { mejorScore = score; mejorCelda = actual; }
+            }
 
             for (int i = 0; i < _dirs.Length; i++)
             {
@@ -1163,6 +1250,7 @@ public class NoctraIA : MonoBehaviour
         for (int i = 0; i < ruta.Count; i++)
         {
             if (ExplosionActivaEn(ruta[i])) yield break;
+            if (EsHazard(ruta[i])) yield break; // ► NUEVO: nunca pisar hazard
             yield return StartCoroutine(MoverATile(ruta[i]));
             if (abortarMov) { abortarMov = false; yield break; }
         }
@@ -1172,10 +1260,6 @@ public class NoctraIA : MonoBehaviour
     // PERSECUCIÓN Y PRESIÓN
     // ═════════════════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// Posición de presión táctica: celda cercana a Aurora que tenga
-    /// línea de fuego y buen número de salidas propias.
-    /// </summary>
     private Vector3 ObjetivoPresion(Vector3 yo, Vector3 posAurora)
     {
         Vector3 mejor = posAurora;
@@ -1187,17 +1271,19 @@ public class NoctraIA : MonoBehaviour
             {
                 Vector3 c = new Vector3(posAurora.x + dx, alturaMovimiento, posAurora.z + dz);
                 if (!EsCaminable(c) || HayPeligro(c) || CeldaEnCalor(c)) continue;
+                if (EsHazard(c)) continue; // ► NUEVO
 
                 float distAurora = Vector3.Distance(c, posAurora);
                 float score = -distAurora * 100f;
-
                 if (distAurora <= distanciaPersecucionIdeal) score += 150f;
                 if (AuroraEnLineaDesde(c, posAurora)) score += 130f * MultiplicadorPresion;
                 score -= Vector3.Distance(c, yo) * 2f;
                 int salidas = ContarSalidas(c);
-                if (salidas == 0) score -= 500f; // Nunca acorralonarse uno mismo
+                if (salidas == 0) score -= 500f;
                 else score += salidas * 5f;
                 score += AperturaZona(c) * 8f;
+
+                if (EsAdyacenteHazard(c)) score -= penalizacionAdyacenteHazard; // ► NUEVO
 
                 foreach (var kv in bombasRastreadas)
                     if (CeldaEnZonaBomba(c, kv.Value.pos)) { score -= 200f; break; }
@@ -1217,8 +1303,10 @@ public class NoctraIA : MonoBehaviour
         {
             Vector3 c = yo + _dirs[i];
             if (!EsCaminable(c) || ExplosionActivaEn(c)) continue;
+            if (EsHazard(c)) continue; // ► NUEVO
             float score = distAct - Vector3.Distance(c, posAurora);
             if (HayPeligro(c)) score -= 0.5f;
+            if (EsAdyacenteHazard(c)) score -= 1f; // ► NUEVO
             if (score > mejorScore) { mejorScore = score; mejor = c; }
         }
         return mejor;
@@ -1239,13 +1327,14 @@ public class NoctraIA : MonoBehaviour
             Vector3 a = _bfsCola.Dequeue();
             float distAurora = Vector3.Distance(a, posAurora);
 
-            if (!HayPeligro(a) && !CeldaEnCalor(a))
+            if (!HayPeligro(a) && !CeldaEnCalor(a) && !EsHazard(a)) // ► NUEVO
             {
                 float score = -Mathf.Abs(distAurora - distanciaDefensiva) * 15f;
                 if (distAurora >= distanciaDefensiva - 0.5f
                  && distAurora <= distanciaDefensiva + 1f) score += 50f;
                 score += ContarSalidas(a) * 10f;
                 score -= Vector3.Distance(yo, a) * 2f;
+                if (EsAdyacenteHazard(a)) score -= penalizacionAdyacenteHazard;
                 if (score > mejorScore) { mejorScore = score; mejor = a; }
             }
 
@@ -1260,7 +1349,7 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // BFS — PATHFINDING CON COSTO
+    // BFS
     // ═════════════════════════════════════════════════════════════════════════
 
     private Vector3 PrimerPaso(Vector3 inicio, Vector3 meta)
@@ -1269,10 +1358,6 @@ public class NoctraIA : MonoBehaviour
         return ruta.Count > 0 ? ruta[0] : Vector3.zero;
     }
 
-    /// <summary>
-    /// Primer paso hacia meta evitando peligros, si falla intenta
-    /// una ruta directa sin restricción de peligro.
-    /// </summary>
     private Vector3 PrimerPasoSeguro(Vector3 inicio, Vector3 meta)
     {
         var ruta = RutaBFS(inicio, meta, evitarPeligro: true);
@@ -1301,6 +1386,8 @@ public class NoctraIA : MonoBehaviour
                 Vector3 v = c + _dirs[i];
                 if (padre.ContainsKey(v)) continue;
                 bool esMeta = v == sM;
+                // ► NUEVO: nunca pasar por hazards (ni aunque sea la meta)
+                if (EsHazard(v)) continue;
                 bool segura = esMeta || (EsCaminable(v) && (!evitarPeligro || !HayPeligro(v)));
                 if (segura) { padre[v] = c; cola.Enqueue(v); }
             }
@@ -1313,10 +1400,8 @@ public class NoctraIA : MonoBehaviour
         return result;
     }
 
-    private List<Vector3> RutaBFSEscape(Vector3 inicio, Vector3 meta)
-    {
-        return RutaBFS(inicio, meta, evitarPeligro: false);
-    }
+    private List<Vector3> RutaBFSEscape(Vector3 inicio, Vector3 meta) =>
+        RutaBFS(inicio, meta, evitarPeligro: false);
 
     // ═════════════════════════════════════════════════════════════════════════
     // ACORRALAMIENTO
@@ -1333,15 +1418,14 @@ public class NoctraIA : MonoBehaviour
                 Vector3 c = posAurora + _dirs[di] * i;
                 if (EsSolidBlock(c)) break;
                 if (!EsCaminable(c)) continue;
-
+                if (EsHazard(c)) continue; // ► NUEVO
                 if (!AuroraEnLineaDesde(c, posAurora)) continue;
 
-                // La celda de bloqueo debe tener al menos una salida propia
                 bool hayEscapePropio = false;
                 for (int j = 0; j < _dirs.Length; j++)
                 {
                     Vector3 cc = c + _dirs[j];
-                    if (EsCaminable(cc) && !CeldaEnZonaBomba(cc, c) && !CeldaEnCalor(cc))
+                    if (EsCaminable(cc) && !CeldaEnZonaBomba(cc, c) && !CeldaEnCalor(cc) && !EsHazard(cc))
                     { hayEscapePropio = true; break; }
                 }
                 if (!hayEscapePropio) continue;
@@ -1353,13 +1437,9 @@ public class NoctraIA : MonoBehaviour
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // ANÁLISIS TÁCTICO DE CELDA  ► NUEVO
+    // ANÁLISIS TÁCTICO
     // ═════════════════════════════════════════════════════════════════════════
 
-    /// <summary>
-    /// Mide qué tan "abierta" es una zona alrededor de la celda.
-    /// Valor 0..1, donde 1 es zona completamente abierta (control de mapa).
-    /// </summary>
     private float AperturaZona(Vector3 celda)
     {
         int libres = 0;
@@ -1504,11 +1584,14 @@ public class NoctraIA : MonoBehaviour
             memoriaCalor.Remove(_bufLimpCalor[i]);
     }
 
+    /// <summary>
+    /// ► MEJORADO: ahora considera hazards.
+    /// </summary>
     private bool CeldaSegura(Vector3 c) =>
-        !HayPeligro(c) && !PeligroInminente(c) && !CeldaEnCalor(c);
+        !HayPeligro(c) && !PeligroInminente(c) && !CeldaEnCalor(c) && !EsHazard(c);
 
     // ═════════════════════════════════════════════════════════════════════════
-    // VARIABILIDAD / DESATASCAR / DEAMBULAR CON CONTROL DE MAPA
+    // VARIABILIDAD / DESATASCAR / DEAMBULAR
     // ═════════════════════════════════════════════════════════════════════════
 
     private Vector3 CeldaAlternativa(Vector3 desde, Vector3 excluir)
@@ -1523,10 +1606,6 @@ public class NoctraIA : MonoBehaviour
         return Vector3.zero;
     }
 
-    /// <summary>
-    /// Deambular inteligente: busca celdas que amplíen el control
-    /// del mapa, alejándose de zonas calientes y privilegiando aperturas.
-    /// </summary>
     private Vector3 CeldaLibreControlMapa(Vector3 desde)
     {
         Vector3 mejor = Vector3.zero;
@@ -1543,6 +1622,8 @@ public class NoctraIA : MonoBehaviour
             score += ContarSalidas(c) * 6f;
             score += AperturaZona(c) * 15f;
             score += DistBomba(c) * 0.5f;
+            score += DistHazard(c) * 2f; // ► NUEVO
+            if (EsAdyacenteHazard(c)) score -= penalizacionAdyacenteHazard * 0.5f;
             score += Random.Range(-4f, 4f);
 
             if (score > mejorScore) { mejorScore = score; mejor = c; }
@@ -1562,7 +1643,8 @@ public class NoctraIA : MonoBehaviour
         for (int i = 0; i < d.Length; i++)
         {
             Vector3 c = desde + d[i];
-            if (EsCaminable(c))
+            // ► NUEVO: incluso desatascando, JAMÁS pisar un hazard
+            if (EsCaminable(c) && !EsHazard(c))
             { yield return StartCoroutine(MoverATile(c)); yield break; }
         }
         yield return new WaitForSeconds(0.15f);
@@ -1573,54 +1655,72 @@ public class NoctraIA : MonoBehaviour
     // ═════════════════════════════════════════════════════════════════════════
 
     private IEnumerator MoverATile(Vector3 destino)
+{
+    destino = Snap(destino);
+    if (!EsCaminable(destino)) { rb.position = Snap(rb.position); yield break; }
+
+    float tMax = Vector3.Distance(rb.position, destino) / Mathf.Max(0.5f, speed) + 0.1f;
+    float t = 0f;
+    float chk = 0f;
+    const float UMBRAL = 0.05f;
+    const float INTCHK = 0.05f;
+
+    while (Vector3.Distance(rb.position, destino) > UMBRAL)
     {
-        destino = Snap(destino);
-        if (!EsCaminable(destino)) { rb.position = Snap(rb.position); yield break; }
+        t += Time.fixedDeltaTime;
+        chk += Time.fixedDeltaTime;
 
-        float tMax = Vector3.Distance(rb.position, destino) / Mathf.Max(0.5f, speed) + 0.4f;
-        float t = 0f;
-        float chk = 0f;
-        const float UMBRAL = 0.05f;
-        const float INTCHK = 0.05f;
-
-        while (Vector3.Distance(rb.position, destino) > UMBRAL)
+        if (chk >= INTCHK)
         {
-            t += Time.fixedDeltaTime;
-            chk += Time.fixedDeltaTime;
-
-            if (chk >= INTCHK)
+            chk = 0f;
+            ActualizarRastreoBombas();
+            if (ExplosionActivaEn(destino))
             {
-                chk = 0f;
-                ActualizarRastreoBombas();
-                if (ExplosionActivaEn(destino))
-                {
-                    abortarMov = true;
-                    rb.position = Snap(rb.position);
-                    yield break;
-                }
-            }
-
-            if (t >= tMax) { rb.position = Snap(rb.position); yield break; }
-
-            Vector3 dir = (destino - rb.position).normalized;
-            Vector3 nuevaPos = rb.position + new Vector3(dir.x, 0f, dir.z) * speed * Time.fixedDeltaTime;
-            nuevaPos.y = alturaMovimiento;
-            rb.MovePosition(nuevaPos);
-            yield return new WaitForFixedUpdate();
-
-            Vector3 posAct = Snap(rb.position);
-            if (!EsCaminable(posAct))
-            {
-                Vector3 rescate = BuscarCeldaCaminableCercana(posAct, 3);
-                if (rescate != Vector3.zero)
-                    rb.position = new Vector3(rescate.x, alturaMovimiento, rescate.z);
+                abortarMov = true;
+                rb.position = Snap(rb.position);
                 yield break;
             }
         }
 
-        RegistrarMemoria(destino);
-        rb.position = new Vector3(destino.x, alturaMovimiento, destino.z);
+        if (t >= tMax) { rb.position = Snap(rb.position); yield break; }
+
+        Vector3 dir = (destino - rb.position).normalized;
+        Vector3 dirHorizontal = new Vector3(dir.x, 0f, dir.z);
+
+        if (dirHorizontal.sqrMagnitude > 0.01f)
+        {
+            bool vaLateral = Mathf.Abs(dirHorizontal.x) > Mathf.Abs(dirHorizontal.z);
+            if (vaLateral)
+            {
+                float yAngulo = dirHorizontal.x > 0 ? -90f : 90f;
+                transform.rotation = Quaternion.Euler(-90f, yAngulo, 180f);
+            }
+            else
+            {
+                float xAngulo = dirHorizontal.z > 0 ? -100f : -60f;
+                float yAngulo = dirHorizontal.z > 0 ? 180f : 0f;
+                transform.rotation = Quaternion.Euler(xAngulo, yAngulo, 180f);
+            }
+        }
+
+        Vector3 nuevaPos = rb.position + new Vector3(dir.x, 0f, dir.z) * speed * Time.fixedDeltaTime;
+        nuevaPos.y = alturaMovimiento;
+        rb.MovePosition(nuevaPos);
+        yield return new WaitForFixedUpdate();
+
+        Vector3 posAct = Snap(rb.position);
+        if (!EsCaminable(posAct))
+        {
+            Vector3 rescate = BuscarCeldaCaminableCercana(posAct, 3);
+            if (rescate != Vector3.zero)
+                rb.position = new Vector3(rescate.x, alturaMovimiento, rescate.z);
+            yield break;
+        }
     }
+
+    RegistrarMemoria(destino);
+    rb.position = new Vector3(destino.x, alturaMovimiento, destino.z);
+}
 
     private void RegistrarMemoria(Vector3 celda)
     {
@@ -1638,7 +1738,8 @@ public class NoctraIA : MonoBehaviour
         while (cola.Count > 0 && exp++ < 100)
         {
             Vector3 act = cola.Dequeue();
-            if (EsCaminable(act)) return act;
+            // ► NUEVO: las celdas hazard nunca son rescate válido
+            if (EsCaminable(act) && !EsHazard(act)) return act;
             if (Vector3.Distance(desde, act) > radioMax) continue;
             for (int i = 0; i < _dirs.Length; i++)
             {
@@ -1663,7 +1764,6 @@ public class NoctraIA : MonoBehaviour
     public void AddSpeed() { speed = Mathf.Min(speed + 1f, 10f); }
     public void ResetSpeed() { speed = velocidadBase; }
 
-    // Llamar desde el script de powerup al recogerlo
     public void NotificarPowerupRecogido(string tipo)
     {
         switch (tipo)
@@ -1672,7 +1772,6 @@ public class NoctraIA : MonoBehaviour
             case "BombUp": maxBombasActual++; break;
             case "SpeedUp": AddSpeed(); break;
         }
-        // Retirar del objetivo activo
         powerupObjetivo = null;
     }
 
@@ -1682,7 +1781,6 @@ public class NoctraIA : MonoBehaviour
 
     private void LimpiarCacheWalkable()
     {
-        // Limpiar cache periódicamente para reflejar bloques destruidos
         if (Time.time < proximaLimpiezaCache) return;
         proximaLimpiezaCache = Time.time + 1.5f;
         cacheWalkable.Clear();
@@ -1712,8 +1810,17 @@ public class NoctraIA : MonoBehaviour
     private float ManhattanDist(Vector3 a, Vector3 b) =>
         Mathf.Abs(a.x - b.x) + Mathf.Abs(a.z - b.z);
 
+    /// <summary>
+    /// ► MEJORADO: una celda con hazard NO es caminable. De este modo,
+    /// TODOS los algoritmos (BFS, persecución, deambular, escape, etc.)
+    /// la tratan automáticamente como un muro.
+    /// </summary>
     private bool EsCaminable(Vector3 pos)
     {
+        // Comprobación de hazard ANTES del cache para que los cambios
+        // dinámicos en celdasHazard se reflejen aunque haya cache.
+        if (EsHazard(pos)) return false;
+
         if (cacheWalkable.TryGetValue(pos, out bool cached)) return cached;
 
         Vector3 origen = new Vector3(pos.x, 5f, pos.z);
@@ -1726,6 +1833,19 @@ public class NoctraIA : MonoBehaviour
             if (tag == "SolidBlock" || tag == "DestructibleBlock")
             { cacheWalkable[pos] = false; return false; }
             if (tag == "Floor") tieneSuelo = true;
+
+            // ► NUEVO: detección defensiva por física. Si el rayo
+            // toca un hazard que no estaba en el set, lo añadimos
+            // y rechazamos la celda al instante.
+            for (int t = 0; t < tagsHazard.Length; t++)
+            {
+                if (tag == tagsHazard[t])
+                {
+                    celdasHazard.Add(pos);
+                    cacheWalkable[pos] = false;
+                    return false;
+                }
+            }
         }
 
         bool resultado = tieneSuelo;
@@ -1749,5 +1869,22 @@ public class NoctraIA : MonoBehaviour
         for (int i = 0; i < hits.Length; i++)
             if (hits[i].collider.CompareTag("DestructibleBlock")) return true;
         return false;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ► DEBUG GIZMOS — visualización de hazards en el editor
+    // ═════════════════════════════════════════════════════════════════════════
+
+    private void OnDrawGizmosSelected()
+    {
+        if (!debugMostrarHazards) return;
+
+        Gizmos.color = new Color(1f, 0.1f, 0.1f, 0.6f);
+        foreach (var hz in celdasHazard)
+            Gizmos.DrawCube(new Vector3(hz.x, hz.y + 0.5f, hz.z), Vector3.one * 0.95f);
+
+        Gizmos.color = new Color(1f, 0.5f, 0f, 0.25f);
+        foreach (var ad in celdasAdyacenteHazard)
+            Gizmos.DrawCube(new Vector3(ad.x, ad.y + 0.5f, ad.z), Vector3.one * 0.85f);
     }
 }

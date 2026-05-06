@@ -67,6 +67,6 @@
         "*.sln": "*.csproj",
         "*.slnx": "*.csproj"
     },
-    "dotnet.defaultSolution": "VOMBELLE3D - copia (2).slnx",
+    "dotnet.defaultSolution": "VOMBELLE3D_NUEVO.slnx",
     "dotnet.enableWorkspaceBasedDevelopment": false
 }

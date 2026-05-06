@@ -1306,85 +1306,86 @@ public class LysaraIA : MonoBehaviour
     // ═════════════════════════════════════════════════════════════════════════
 
     private IEnumerator MoverATile(Vector3 destino)
+{
+    destino = Snap(destino);
+
+    if (!EsCaminable(destino))
     {
-        destino = Snap(destino);
+        rb.position = Snap(rb.position);
+        yield break;
+    }
 
-        if (!EsCaminable(destino))
+    float tMax = (Vector3.Distance(rb.position, destino) / Mathf.Max(0.5f, speed)) + 0.4f;
+    float t = 0f;
+    const float UMBRAL = 0.05f;
+    const float INTERVALO_CHEQUEO = 0.05f;
+    float chequeo = 0f;
+
+    while (Vector3.Distance(rb.position, destino) > UMBRAL)
+    {
+        t += Time.fixedDeltaTime;
+        chequeo += Time.fixedDeltaTime;
+
+        if (chequeo >= INTERVALO_CHEQUEO)
         {
-            rb.position = Snap(rb.position);
-            yield break;
-        }
-
-        float tMax = (Vector3.Distance(rb.position, destino) / Mathf.Max(0.5f, speed)) + 0.4f;
-        float t = 0f;
-        const float UMBRAL = 0.05f;
-        const float INTERVALO_CHEQUEO = 0.05f;
-        float chequeo = 0f;
-
-        while (Vector3.Distance(rb.position, destino) > UMBRAL)
-        {
-            t += Time.fixedDeltaTime;
-            chequeo += Time.fixedDeltaTime;
-
-            if (chequeo >= INTERVALO_CHEQUEO)
+            chequeo = 0f;
+            ActualizarRastreoBombas();
+            // Solo abortar si hay explosión física activa en el destino
+            // NO usar calor aquí — bloquearía la ruta de escape propia
+            Collider[] cols = Physics.OverlapSphere(destino, 0.6f);
+            bool hayExplosionFisica = false;
+            foreach (var c in cols)
+                if (c.CompareTag("Explosion")) { hayExplosionFisica = true; break; }
+            if (hayExplosionFisica)
             {
-                chequeo = 0f;
-                ActualizarRastreoBombas();
-                // Solo abortar si hay explosión física activa en el destino
-                // NO usar calor aquí — bloquearía la ruta de escape propia
-                Collider[] cols = Physics.OverlapSphere(destino, 0.6f);
-                bool hayExplosionFisica = false;
-                foreach (var c in cols)
-                    if (c.CompareTag("Explosion")) { hayExplosionFisica = true; break; }
-                if (hayExplosionFisica)
-                {
-                    abortarMovimiento = true;
-                    rb.position = Snap(rb.position);
-                    yield break;
-                }
-            }
-
-            if (t >= tMax) { rb.position = Snap(rb.position); yield break; }
-
-            Vector3 dir = (destino - rb.position).normalized;
-            Vector3 dirHorizontal = new Vector3(dir.x, 0f, dir.z);
-
-            // Rotar según la dirección de movimiento
-            if (dirHorizontal.sqrMagnitude > 0.01f)
-            {
-                bool vaLateral = Mathf.Abs(dirHorizontal.x) > Mathf.Abs(dirHorizontal.z);
-
-                if (vaLateral)
-                {
-                    float yAngulo = dirHorizontal.x > 0 ? -90f : 90f;
-                    transform.rotation = Quaternion.Euler(-90f, yAngulo, 180f);
-                }
-                else
-                {
-                    float yAngulo = dirHorizontal.z > 0 ? 180f : 0f;
-                    transform.rotation = Quaternion.Euler(-60f, yAngulo, 180f);
-                }
-            }
-            Vector3 nuevaPos = rb.position + new Vector3(dir.x, 0f, dir.z) * speed * Time.fixedDeltaTime;
-            nuevaPos.y = alturaMovimiento;
-            rb.MovePosition(nuevaPos);
-            yield return new WaitForFixedUpdate();
-
-            Vector3 posActual = Snap(rb.position);
-            if (!EsCaminable(posActual))
-            {
-                Vector3 rescate = BuscarCeldaCaminableCercana(posActual, 3);
-                if (rescate != Vector3.zero)
-                    rb.position = new Vector3(rescate.x, alturaMovimiento, rescate.z);
+                abortarMovimiento = true;
+                rb.position = Snap(rb.position);
                 yield break;
             }
         }
 
-        RegistrarMemoria(destino);
-        Vector3 posSnap = destino;
-        posSnap.y = alturaMovimiento;
-        rb.position = posSnap;
+        if (t >= tMax) { rb.position = Snap(rb.position); yield break; }
+
+        Vector3 dir = (destino - rb.position).normalized;
+        Vector3 dirHorizontal = new Vector3(dir.x, 0f, dir.z);
+
+        // Rotar según la dirección de movimiento
+        if (dirHorizontal.sqrMagnitude > 0.01f)
+        {
+            bool vaLateral = Mathf.Abs(dirHorizontal.x) > Mathf.Abs(dirHorizontal.z);
+
+            if (vaLateral)
+            {
+                float yAngulo = dirHorizontal.x > 0 ? -90f : 90f;
+                transform.rotation = Quaternion.Euler(-90f, yAngulo, 180f);
+            }
+            else
+            {
+                float xAngulo = dirHorizontal.z > 0 ? -100f : -60f;
+                float yAngulo = dirHorizontal.z > 0 ? 180f : 0f;
+                transform.rotation = Quaternion.Euler(xAngulo, yAngulo, 180f);
+            }
+        }
+        Vector3 nuevaPos = rb.position + new Vector3(dir.x, 0f, dir.z) * speed * Time.fixedDeltaTime;
+        nuevaPos.y = alturaMovimiento;
+        rb.MovePosition(nuevaPos);
+        yield return new WaitForFixedUpdate();
+
+        Vector3 posActual = Snap(rb.position);
+        if (!EsCaminable(posActual))
+        {
+            Vector3 rescate = BuscarCeldaCaminableCercana(posActual, 3);
+            if (rescate != Vector3.zero)
+                rb.position = new Vector3(rescate.x, alturaMovimiento, rescate.z);
+            yield break;
+        }
     }
+
+    RegistrarMemoria(destino);
+    Vector3 posSnap = destino;
+    posSnap.y = alturaMovimiento;
+    rb.position = posSnap;
+}
 
     private void RegistrarMemoria(Vector3 celda)
     {

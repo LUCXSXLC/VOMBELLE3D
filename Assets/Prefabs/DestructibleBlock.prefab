@@ -125,11 +125,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 10fa34405173a2d49992318de4e68f89, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::DestructibleBlock
-  probabilidadGeneral: 0.3
+  probabilidadGeneral: 0.4
   powerUps:
   - powerUp: {fileID: 7939068490957650428, guid: da3cb158dabb4934687008fd7f63053e, type: 3}
-    probabilidad: 0.33
+    probabilidad: 0.154
   - powerUp: {fileID: 3571774644232037192, guid: 72979316e01cca04ebbc7deaacf595cb, type: 3}
-    probabilidad: 0.33
+    probabilidad: 0.497
   - powerUp: {fileID: 4458944468454656395, guid: c18b3ca85fad72c418240f3c64c4afe3, type: 3}
-    probabilidad: 0.33
+    probabilidad: 0.518

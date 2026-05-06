@@ -1449,7 +1449,6 @@ public class OverbyteIA : MonoBehaviour
                     yield break;
                 }
 
-                // ── Anti-suicidio durante movimiento ──
                 if (HayPeligro(destino) && !HayPeligro(Snap(rb.position)))
                 {
                     rb.position = Snap(rb.position);
@@ -1460,6 +1459,24 @@ public class OverbyteIA : MonoBehaviour
             if (t >= tMax) { rb.position = Snap(rb.position); yield break; }
 
             Vector3 dir = (destino - rb.position).normalized;
+            Vector3 dirHorizontal = new Vector3(dir.x, 0f, dir.z);
+
+            if (dirHorizontal.sqrMagnitude > 0.01f)
+            {
+                bool vaLateral = Mathf.Abs(dirHorizontal.x) > Mathf.Abs(dirHorizontal.z);
+                if (vaLateral)
+                {
+                    float yAngulo = dirHorizontal.x > 0 ? -90f : 90f;
+                    transform.rotation = Quaternion.Euler(-90f, yAngulo, 180f);
+                }
+                else
+                {
+                    float xAngulo = dirHorizontal.z > 0 ? -100f : -60f;
+                    float yAngulo = dirHorizontal.z > 0 ? 180f : 0f;
+                    transform.rotation = Quaternion.Euler(xAngulo, yAngulo, 180f);
+                }
+            }
+
             Vector3 nuevaPos = rb.position + new Vector3(dir.x, 0f, dir.z) * speed * Time.fixedDeltaTime;
             nuevaPos.y = alturaMovimiento;
             rb.MovePosition(nuevaPos);
@@ -1480,7 +1497,6 @@ public class OverbyteIA : MonoBehaviour
         posSnap.y = alturaMovimiento;
         rb.position = posSnap;
     }
-
     private void RegistrarMemoria(Vector3 celda)
     {
         memoriaCeldas.Enqueue(celda);
